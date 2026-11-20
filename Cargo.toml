@@ -1,0 +1,64 @@
+[package]
+    name = "serde_sbe"
+    version = "0.1.0"
+    edition = "2024"
+    license = "WTFPL"
+    authors = [
+        "Paolo Angioletti <paolo.angioletti@gmail.com>"
+    ]
+    description = "SBE - Simple Binary Encoding format for Rust with Serde (both `std` and `no_std` environments)."
+    repository = "https://github.com/pangiole/serde-sbe"
+    keywords = [
+        "serde",
+        "serialization",
+        "sbe",
+        "finance"
+    ]
+
+    categories = [
+        "encoding"
+    ]
+    exclude = [
+        "docs"
+    ]
+
+[dependencies]
+    serde = {
+        version = "1.0.229", 
+        default-features = false, 
+        features = [] 
+    }
+    embedded-io = {
+        version = "0.7.0",
+        default-features = false, 
+        features = []
+    }
+    embedded-io-adapters = {
+        version = "0.7.0",
+        default-features = false, 
+        features = [],
+        optional = true
+    }
+    thiserror = { 
+        version = "2.0.21",
+        default-features = false, 
+        features = []
+    }
+
+[features]
+    default = [
+        "std"
+    ]
+    std = [
+        "alloc",
+        "serde/std",
+        "thiserror/std",
+        "embedded-io-adapters/std"
+    ]
+    alloc = [
+        "serde/alloc",
+        "embedded-io/alloc"
+    ]
+    no_std = [
+        
+    ]
