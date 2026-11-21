@@ -17,6 +17,10 @@ pub enum SbeError {
         max_len: usize,
         actual_len: usize,
     },
+
+    #[error("Character {0:#04X} is not a valid SBE char (NUL or printable US-ASCII 0x20..=0x7E)")]
+    // A `char` value outside the SBE char domain (NUL or printable US-ASCII) was encountered
+    CharOutOfRange(u32),
     
     // UnexpectedEof {
     //     required: usize,
@@ -96,5 +100,17 @@ mod test {
         use crate::alloc::string::ToString;
         let e = SbeError::IO(embedded_io::ErrorKind::BrokenPipe);
         assert_eq!(e.to_string(), "IO error: BrokenPipe");
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn should_display_sbe_error_char_out_of_range() {
+        use crate::alloc::string::ToString;
+        // 0x00E9 == 'é' (U+00E9), outside the printable US-ASCII range.
+        let e = SbeError::CharOutOfRange(0x00E9);
+        assert_eq!(
+            e.to_string(),
+            "Character 0xE9 is not a valid SBE char (NUL or printable US-ASCII 0x20..=0x7E)"
+        );
     }
 }

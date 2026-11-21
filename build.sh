@@ -7,6 +7,10 @@ no_std=''
 strict=''
 alloc=''
 
+# Minimum line coverage (percent) enforced by `cargo llvm-cov`; the build fails
+# if any pipeline drops below it.
+coverage_min=80
+
 pipeline='std'
 cargo_features=''
 
@@ -65,7 +69,7 @@ step "LINTING"
 cargo clippy $cargo_features
 
 step "TESTING"
-cargo llvm-cov $cargo_features
+cargo llvm-cov $cargo_features --fail-under-lines "$coverage_min"
 
 step "BUILDING DOCS"
 cargo test $cargo_features --doc -- --show-output

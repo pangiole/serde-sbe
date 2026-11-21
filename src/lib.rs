@@ -15,10 +15,27 @@ extern crate std;
 
 // Our internal module defining private items
 mod internal {
+
+    // Error handling matters
     pub mod error;
     pub mod result;
-    // mod writer;
-    // mod ser;
+
+    // I/O layer, fully hidden inside
+    mod io {
+        // Byte-order strategies: the only part of the I/O layer exposed to
+        // users (see the re-export below).
+        pub mod endian;
+        pub mod writer;
+    }
+
+    // Re-export the byte-order types so the crate root can expose them while
+    // the rest of the I/O layer stays hidden.
+    pub use io::endian::{BigEndian, ByteOrder, LittleEndian};
+    
+    // Serde layer, with partially exposed items
+    // mod serde {
+    //     mod ser;
+    // }
 }
 
 
