@@ -7,47 +7,25 @@ use thiserror::Error;
 /// (or deserializing from) Simple Binary Encoding
 // #[derive(Debug)]
 #[non_exhaustive]
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum SbeError {
     
-    #[error("Field '{field_name}' has length {actual_len} which exceeds maximum of {max_len}")]
-    // A field exceeded maximum length was encountered
-    FieldLengthExceeded {
-        field_name: &'static str,
-        max_len: usize,
-        actual_len: usize,
-    },
-
-    #[error("Character {0:#04X} is not a valid SBE char (NUL or printable US-ASCII 0x20..=0x7E)")]
     // A `char` value outside the SBE char domain (NUL or printable US-ASCII) was encountered
+    #[error("Character {0:#04X} is not a valid SBE char (NUL or printable US-ASCII 0x20..=0x7E)")]
     CharOutOfRange(u32),
-    
-    // UnexpectedEof {
-    //     required: usize,
-    //     remaining: usize,
-    // },
-    
-    // InvalidHeader {
-    //     template_id: u16,
-    //     schema_id: u16,
-    // },
-    
-    // InvalidEnumValue {
-    //     value: u64,
-    //     type_name: &'static str,
-    // },
-    
-    // GroupBlockOverflow {
-    //     count: u16,
-    // },
 
-    // thiserror crate understands Utf8Error is an inner source error
-    //InvalidUtf8(Utf8Error),
+    
+    // A Rust type offered to the serializer that SBE cannot encode (for
+    // example `i128`/`u128`, for which SBE 1.0 defines no 128-bit primitive).
+    // The payload is a human-readable description of the unsupported type.
+    #[error("SBE has no primitive encoding for {0}")]
+    UnsupportedType(&'static str),
 
-    /// IO error cause by embedded reads/writes operations
+
     #[error("IO error: {0}")]
+    /// IO error cause by embedded reads/writes operations
     IO(#[from] embedded_io::ErrorKind),
-    
+
 
     #[cfg(feature = "alloc")]
     #[error("{0}")]
@@ -111,6 +89,18 @@ mod test {
         assert_eq!(
             e.to_string(),
             "Character 0xE9 is not a valid SBE char (NUL or printable US-ASCII 0x20..=0x7E)"
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn should_display_sbe_error_unsupported_type() {
+        use crate::alloc::string::ToString;
+        // The same variant reports any Rust type SBE cannot encode.
+        let e = SbeError::UnsupportedType("Rust i128 values");
+        assert_eq!(
+            e.to_string(),
+            "SBE has no primitive encoding for Rust i128 values"
         );
     }
 }

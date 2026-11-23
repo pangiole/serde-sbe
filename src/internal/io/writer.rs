@@ -176,6 +176,12 @@ where
 }
 
 
+
+
+// ======================================================================
+//   U  N  I  T     T  E   S  T
+// ======================================================================
+
 // These tests deliberately do *not* re-check the byte layout of every scalar:
 // that is the `ByteOrder` contract, covered exhaustively (and for the decode
 // direction too) by `endian::tests`. What is unique to the writer is the
@@ -205,6 +211,10 @@ mod tests {
     use crate::internal::io::endian::{BigEndian, LittleEndian};
     use crate::internal::result::SbeResult;
     use core::marker::PhantomData;
+
+    // -----------------------------------------------------------------
+    //  H A R N E S S
+    // ----------------------------------------------------------------- 
 
     /// Runs `$body` against an `SbeWriter<&mut [u8], $order>` backed by a fixed
     /// 64-byte buffer and asserts the exact sequence of bytes that was produced.
@@ -238,6 +248,11 @@ mod tests {
             assert_eq!(&buf[..written], &$expected[..]);
         }};
     }
+
+
+    // -----------------------------------------------------------------
+    //  T E S T   C A S E S   -   P R I M I T I V E   T Y P E S
+    // -----------------------------------------------------------------
 
     #[test]
     fn should_default_to_little_endian() {

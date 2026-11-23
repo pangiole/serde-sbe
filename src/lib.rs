@@ -33,9 +33,9 @@ mod internal {
     pub use io::endian::{BigEndian, ByteOrder, LittleEndian};
     
     // Serde layer, with partially exposed items
-    // mod serde {
-    //     mod ser;
-    // }
+    mod serde {
+        pub mod ser;
+    }
 }
 
 
