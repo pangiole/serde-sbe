@@ -62,3 +62,8 @@
     no_std = [
         
     ]
+
+
+# TODO Should we (or should we not) provide a list of integration tests here?
+[[test]]
+    name = "to_slice"

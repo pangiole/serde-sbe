@@ -1,4 +1,4 @@
-# serde_ubj
+# serde_sbe
 [Simple Binary Encoding](https://fixtrading.org/standards/simple-binary-encoding-sbe/) data format for Rust with [Serde](https://github.com/serde-rs/serde) (both `std` and `no_std`).
 
 > [!WARNING]

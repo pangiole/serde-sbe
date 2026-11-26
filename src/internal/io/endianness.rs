@@ -9,15 +9,23 @@
 //! conversion down to a direct `to_le_bytes()` / `to_be_bytes()` call, with no
 //! stored field, no `match` and no branch at runtime.
 
-/// Strategy trait for a byte order: how a primitive maps to/from wire bytes.
+use crate::api::{BigEndian, LittleEndian};
+
+/// Internal strategy trait for a byte order: how a primitive maps to/from wire
+/// bytes.
 ///
-/// It is implemented by the zero-sized marker types [`BigEndian`] and
-/// [`LittleEndian`]. A writer/reader becomes generic over `B: ByteOrder`, so
-/// the concrete conversions are chosen at compile time.
+/// It is implemented for the public, zero-sized marker types [`BigEndian`] and
+/// [`LittleEndian`]. The writer and serializer become generic over
+/// `B: ByteOrderOps`, so the concrete conversions are chosen at compile time.
+/// This trait is deliberately crate-private: it is not part of the public API.
 ///
 /// Note that 8-bit types (`i8`/`u8`) are intentionally absent: a single byte
 /// has no byte order.
-pub trait ByteOrder {
+// The `from_*` decode half is exercised only by the round-trip tests until the
+// deserializer (`internal::serde::de`) is implemented, so silence `dead_code`.
+// TODO Remove this once deserialization lands.
+#[allow(dead_code)]
+pub(crate) trait ByteOrderOps {
     // --- Encoding: value -> wire bytes ---------------------------------
 
     fn to_int16(v: i16) -> [u8; 2];
@@ -41,14 +49,7 @@ pub trait ByteOrder {
     fn from_float64(b: [u8; 8]) -> f64;
 }
 
-/// Big-endian ("network") byte order.
-///
-/// An *uninhabited* enum: it has no variants and therefore can never be
-/// constructed. It is used purely as a type-level marker to select the
-/// big-endian implementation of [`ByteOrder`] at compile time.
-pub enum BigEndian {}
-
-impl ByteOrder for BigEndian {
+impl ByteOrderOps for BigEndian {
     fn to_int16(v: i16) -> [u8; 2] { v.to_be_bytes() }
     fn to_uint16(v: u16) -> [u8; 2] { v.to_be_bytes() }
     fn to_int32(v: i32) -> [u8; 4] { v.to_be_bytes() }
@@ -69,14 +70,7 @@ impl ByteOrder for BigEndian {
 }
 
 
-/// Little-endian byte order, which is SBE's default.
-///
-/// An *uninhabited* enum: it has no variants and therefore can never be
-/// constructed. It is used purely as a type-level marker to select the
-/// little-endian implementation of [`ByteOrder`] at compile time.
-pub enum LittleEndian {}
-
-impl ByteOrder for LittleEndian {
+impl ByteOrderOps for LittleEndian {
     fn to_int16(v: i16) -> [u8; 2] { v.to_le_bytes() }
     fn to_uint16(v: u16) -> [u8; 2] { v.to_le_bytes() }
     fn to_int32(v: i32) -> [u8; 4] { v.to_le_bytes() }
@@ -98,7 +92,8 @@ impl ByteOrder for LittleEndian {
 
 #[cfg(test)]
 mod tests {
-    use super::{BigEndian, ByteOrder, LittleEndian};
+    use super::ByteOrderOps;
+    use crate::api::{BigEndian, LittleEndian};
 
     // ---------------------------------------------------------------------
     //  K N O W N   B Y T E   S E Q U E N C E S
@@ -185,31 +180,31 @@ mod tests {
     //  R O U N D - T R I P   ( from_* is the inverse of to_* )
     // ---------------------------------------------------------------------
 
-    fn assert_round_trip_i16<B: ByteOrder>() {
+    fn assert_round_trip_i16<B: ByteOrderOps>() {
         for v in [0i16, 1, -1, 0x1234, -0x1234, i16::MIN, i16::MAX] {
             assert_eq!(B::from_int16(B::to_int16(v)), v);
         }
     }
 
-    fn assert_round_trip_u16<B: ByteOrder>() {
+    fn assert_round_trip_u16<B: ByteOrderOps>() {
         for v in [0u16, 1, 0x1234, 0xABCD, u16::MAX] {
             assert_eq!(B::from_uint16(B::to_uint16(v)), v);
         }
     }
 
-    fn assert_round_trip_i32<B: ByteOrder>() {
+    fn assert_round_trip_i32<B: ByteOrderOps>() {
         for v in [0i32, 1, -1, 0x1234_5678, -0x1234_5678, i32::MIN, i32::MAX] {
             assert_eq!(B::from_int32(B::to_int32(v)), v);
         }
     }
 
-    fn assert_round_trip_u32<B: ByteOrder>() {
+    fn assert_round_trip_u32<B: ByteOrderOps>() {
         for v in [0u32, 1, 0x1234_5678, 0xDEAD_BEEF, u32::MAX] {
             assert_eq!(B::from_uint32(B::to_uint32(v)), v);
         }
     }
 
-    fn assert_round_trip_i64<B: ByteOrder>() {
+    fn assert_round_trip_i64<B: ByteOrderOps>() {
         for v in [
             0i64,
             1,
@@ -223,7 +218,7 @@ mod tests {
         }
     }
 
-    fn assert_round_trip_u64<B: ByteOrder>() {
+    fn assert_round_trip_u64<B: ByteOrderOps>() {
         for v in [0u64, 1, 0x0102_0304_0506_0708, 0xDEAD_BEEF_DEAD_BEEF, u64::MAX] {
             assert_eq!(B::from_uint64(B::to_uint64(v)), v);
         }
@@ -231,7 +226,7 @@ mod tests {
 
     // Compare bit patterns rather than float equality so that values such as
     // -0.0 and the infinities are checked exactly.
-    fn assert_round_trip_float32<B: ByteOrder>() {
+    fn assert_round_trip_float32<B: ByteOrderOps>() {
         for v in [
             0.0f32,
             -0.0,
@@ -246,7 +241,7 @@ mod tests {
         }
     }
 
-    fn assert_round_trip_f64<B: ByteOrder>() {
+    fn assert_round_trip_f64<B: ByteOrderOps>() {
         for v in [
             0.0f64,
             -0.0,

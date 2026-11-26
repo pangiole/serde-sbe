@@ -11,11 +11,11 @@ alloc=''
 # if any pipeline drops below it.
 coverage_min=80
 
-# The serializer (`src/internal/serde/ser.rs`) is still mostly `todo!()`
+# The serializer (`src/internal/serde/ser/mod.rs`) is still mostly `todo!()`
 # scaffolding, so it is excluded from the coverage floor until it is fully
 # implemented. The 80% guard keeps protecting the finished modules meanwhile.
-# TODO Remove this exclusion once `src/internal/serde/ser.rs` is implemented.
-coverage_exclude='serde/ser\.rs'
+# TODO Remove this exclusion once `src/internal/serde/ser/mod.rs` is implemented.
+coverage_exclude='serde/ser(/mod)?\.rs'
 
 pipeline='std'
 cargo_features=''
