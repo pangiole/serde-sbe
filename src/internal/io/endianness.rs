@@ -1,99 +1,149 @@
-//! Byte-order strategies for SBE.
+//! Byte-order conversions for SBE.
 //!
 //! SBE messages carry no markers or tags on the wire: a value's meaning comes
 //! entirely from the schema, and the schema declares the byte order once
-//! (little-endian by default). Because that order is fixed *before* the program
-//! is compiled, we express it as a **type** rather than as runtime state.
+//! (little-endian by default). The schema is exchanged out of band, so the order
+//! is not known until the program runs: it arrives as a plain value,
+//! [`ByteOrder`], and every multibyte conversion below is a single
+//! `match` on that value.
 //!
-//! Selecting the order at compile time lets the compiler monomorphize every
-//! conversion down to a direct `to_le_bytes()` / `to_be_bytes()` call, with no
-//! stored field, no `match` and no branch at runtime.
+//! Keeping the conversions here (rather than on the public schema type) keeps the
+//! wire format out of the schema model: [`ByteOrder`] stays a plain data
+//! enum, and the encoder/decoder ask it to translate values. Because the order is
+//! fixed per schema and chosen once per encoder, the `match` is highly
+//! predictable and the cost is negligible.
 
-use crate::api::{BigEndian, LittleEndian};
+use crate::sbe::ByteOrder;
 
-/// Internal strategy trait for a byte order: how a primitive maps to/from wire
-/// bytes.
-///
-/// It is implemented for the public, zero-sized marker types [`BigEndian`] and
-/// [`LittleEndian`]. The writer and serializer become generic over
-/// `B: ByteOrderOps`, so the concrete conversions are chosen at compile time.
-/// This trait is deliberately crate-private: it is not part of the public API.
-///
-/// Note that 8-bit types (`i8`/`u8`) are intentionally absent: a single byte
-/// has no byte order.
 // The `from_*` decode half is exercised only by the round-trip tests until the
 // deserializer (`internal::serde::de`) is implemented, so silence `dead_code`.
 // TODO Remove this once deserialization lands.
-#[allow(dead_code)]
-pub(crate) trait ByteOrderOps {
+//
+// `from_*` takes `self` on purpose: the receiver is the byte order that selects
+// the decoding, not the value being decoded, so clippy's "no self" convention
+// for `from_*` constructors does not apply here.
+#[allow(dead_code, clippy::wrong_self_convention)]
+impl ByteOrder {
     // --- Encoding: value -> wire bytes ---------------------------------
 
-    fn to_int16(v: i16) -> [u8; 2];
-    fn to_uint16(v: u16) -> [u8; 2];
-    fn to_int32(v: i32) -> [u8; 4];
-    fn to_uint32(v: u32) -> [u8; 4];
-    fn to_int64(v: i64) -> [u8; 8];
-    fn to_uint64(v: u64) -> [u8; 8];
-    fn to_float32(v: f32) -> [u8; 4];
-    fn to_double(v: f64) -> [u8; 8];
+    pub(crate) fn to_int16(self, v: i16) -> [u8; 2] {
+        match self {
+            ByteOrder::LittleEndian => v.to_le_bytes(),
+            ByteOrder::BigEndian => v.to_be_bytes(),
+        }
+    }
+
+    pub(crate) fn to_uint16(self, v: u16) -> [u8; 2] {
+        match self {
+            ByteOrder::LittleEndian => v.to_le_bytes(),
+            ByteOrder::BigEndian => v.to_be_bytes(),
+        }
+    }
+
+    pub(crate) fn to_int32(self, v: i32) -> [u8; 4] {
+        match self {
+            ByteOrder::LittleEndian => v.to_le_bytes(),
+            ByteOrder::BigEndian => v.to_be_bytes(),
+        }
+    }
+
+    pub(crate) fn to_uint32(self, v: u32) -> [u8; 4] {
+        match self {
+            ByteOrder::LittleEndian => v.to_le_bytes(),
+            ByteOrder::BigEndian => v.to_be_bytes(),
+        }
+    }
+
+    pub(crate) fn to_int64(self, v: i64) -> [u8; 8] {
+        match self {
+            ByteOrder::LittleEndian => v.to_le_bytes(),
+            ByteOrder::BigEndian => v.to_be_bytes(),
+        }
+    }
+
+    pub(crate) fn to_uint64(self, v: u64) -> [u8; 8] {
+        match self {
+            ByteOrder::LittleEndian => v.to_le_bytes(),
+            ByteOrder::BigEndian => v.to_be_bytes(),
+        }
+    }
+
+    pub(crate) fn to_float32(self, v: f32) -> [u8; 4] {
+        match self {
+            ByteOrder::LittleEndian => v.to_le_bytes(),
+            ByteOrder::BigEndian => v.to_be_bytes(),
+        }
+    }
+
+    pub(crate) fn to_double(self, v: f64) -> [u8; 8] {
+        match self {
+            ByteOrder::LittleEndian => v.to_le_bytes(),
+            ByteOrder::BigEndian => v.to_be_bytes(),
+        }
+    }
 
     // --- Decoding: wire bytes -> value ---------------------------------
 
-    fn from_int16(b: [u8; 2]) -> i16;
-    fn from_uint16(b: [u8; 2]) -> u16;
-    fn from_int32(b: [u8; 4]) -> i32;
-    fn from_uint32(b: [u8; 4]) -> u32;
-    fn from_int64(b: [u8; 8]) -> i64;
-    fn from_uint64(b: [u8; 8]) -> u64;
-    fn from_float32(b: [u8; 4]) -> f32;
-    fn from_float64(b: [u8; 8]) -> f64;
-}
+    pub(crate) fn from_int16(self, b: [u8; 2]) -> i16 {
+        match self {
+            ByteOrder::LittleEndian => i16::from_le_bytes(b),
+            ByteOrder::BigEndian => i16::from_be_bytes(b),
+        }
+    }
 
-impl ByteOrderOps for BigEndian {
-    fn to_int16(v: i16) -> [u8; 2] { v.to_be_bytes() }
-    fn to_uint16(v: u16) -> [u8; 2] { v.to_be_bytes() }
-    fn to_int32(v: i32) -> [u8; 4] { v.to_be_bytes() }
-    fn to_uint32(v: u32) -> [u8; 4] { v.to_be_bytes() }
-    fn to_int64(v: i64) -> [u8; 8] { v.to_be_bytes() }
-    fn to_uint64(v: u64) -> [u8; 8] { v.to_be_bytes() }
-    fn to_float32(v: f32) -> [u8; 4] { v.to_be_bytes() }
-    fn to_double(v: f64) -> [u8; 8] { v.to_be_bytes() }
+    pub(crate) fn from_uint16(self, b: [u8; 2]) -> u16 {
+        match self {
+            ByteOrder::LittleEndian => u16::from_le_bytes(b),
+            ByteOrder::BigEndian => u16::from_be_bytes(b),
+        }
+    }
 
-    fn from_int16(b: [u8; 2]) -> i16 { i16::from_be_bytes(b) }
-    fn from_uint16(b: [u8; 2]) -> u16 { u16::from_be_bytes(b) }
-    fn from_int32(b: [u8; 4]) -> i32 { i32::from_be_bytes(b) }
-    fn from_uint32(b: [u8; 4]) -> u32 { u32::from_be_bytes(b) }
-    fn from_int64(b: [u8; 8]) -> i64 { i64::from_be_bytes(b) }
-    fn from_uint64(b: [u8; 8]) -> u64 { u64::from_be_bytes(b) }
-    fn from_float32(b: [u8; 4]) -> f32 { f32::from_be_bytes(b) }
-    fn from_float64(b: [u8; 8]) -> f64 { f64::from_be_bytes(b) }
-}
+    pub(crate) fn from_int32(self, b: [u8; 4]) -> i32 {
+        match self {
+            ByteOrder::LittleEndian => i32::from_le_bytes(b),
+            ByteOrder::BigEndian => i32::from_be_bytes(b),
+        }
+    }
 
+    pub(crate) fn from_uint32(self, b: [u8; 4]) -> u32 {
+        match self {
+            ByteOrder::LittleEndian => u32::from_le_bytes(b),
+            ByteOrder::BigEndian => u32::from_be_bytes(b),
+        }
+    }
 
-impl ByteOrderOps for LittleEndian {
-    fn to_int16(v: i16) -> [u8; 2] { v.to_le_bytes() }
-    fn to_uint16(v: u16) -> [u8; 2] { v.to_le_bytes() }
-    fn to_int32(v: i32) -> [u8; 4] { v.to_le_bytes() }
-    fn to_uint32(v: u32) -> [u8; 4] { v.to_le_bytes() }
-    fn to_int64(v: i64) -> [u8; 8] { v.to_le_bytes() }
-    fn to_uint64(v: u64) -> [u8; 8] { v.to_le_bytes() }
-    fn to_float32(v: f32) -> [u8; 4] { v.to_le_bytes() }
-    fn to_double(v: f64) -> [u8; 8] { v.to_le_bytes() }
+    pub(crate) fn from_int64(self, b: [u8; 8]) -> i64 {
+        match self {
+            ByteOrder::LittleEndian => i64::from_le_bytes(b),
+            ByteOrder::BigEndian => i64::from_be_bytes(b),
+        }
+    }
 
-    fn from_int16(b: [u8; 2]) -> i16 { i16::from_le_bytes(b) }
-    fn from_uint16(b: [u8; 2]) -> u16 { u16::from_le_bytes(b) }
-    fn from_int32(b: [u8; 4]) -> i32 { i32::from_le_bytes(b) }
-    fn from_uint32(b: [u8; 4]) -> u32 { u32::from_le_bytes(b) }
-    fn from_int64(b: [u8; 8]) -> i64 { i64::from_le_bytes(b) }
-    fn from_uint64(b: [u8; 8]) -> u64 { u64::from_le_bytes(b) }
-    fn from_float32(b: [u8; 4]) -> f32 { f32::from_le_bytes(b) }
-    fn from_float64(b: [u8; 8]) -> f64 { f64::from_le_bytes(b) }
+    pub(crate) fn from_uint64(self, b: [u8; 8]) -> u64 {
+        match self {
+            ByteOrder::LittleEndian => u64::from_le_bytes(b),
+            ByteOrder::BigEndian => u64::from_be_bytes(b),
+        }
+    }
+
+    pub(crate) fn from_float32(self, b: [u8; 4]) -> f32 {
+        match self {
+            ByteOrder::LittleEndian => f32::from_le_bytes(b),
+            ByteOrder::BigEndian => f32::from_be_bytes(b),
+        }
+    }
+
+    pub(crate) fn from_float64(self, b: [u8; 8]) -> f64 {
+        match self {
+            ByteOrder::LittleEndian => f64::from_le_bytes(b),
+            ByteOrder::BigEndian => f64::from_be_bytes(b),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ByteOrderOps;
-    use crate::api::{BigEndian, LittleEndian};
+    use super::ByteOrder;
 
     // ---------------------------------------------------------------------
     //  K N O W N   B Y T E   S E Q U E N C E S
@@ -102,29 +152,41 @@ mod tests {
     #[test]
     fn should_to_int16_in_both_orders() {
         // 0x1234 == 4660
-        assert_eq!(BigEndian::to_int16(0x1234), [0x12, 0x34]);
-        assert_eq!(LittleEndian::to_int16(0x1234), [0x34, 0x12]);
+        assert_eq!(ByteOrder::BigEndian.to_int16(0x1234), [0x12, 0x34]);
+        assert_eq!(ByteOrder::LittleEndian.to_int16(0x1234), [0x34, 0x12]);
     }
 
     #[test]
     fn should_to_uint16_in_both_orders() {
         // 0x1234 == 4660
-        assert_eq!(BigEndian::to_uint16(0x1234), [0x12, 0x34]);
-        assert_eq!(LittleEndian::to_uint16(0x1234), [0x34, 0x12]);
+        assert_eq!(ByteOrder::BigEndian.to_uint16(0x1234), [0x12, 0x34]);
+        assert_eq!(ByteOrder::LittleEndian.to_uint16(0x1234), [0x34, 0x12]);
     }
 
     #[test]
     fn should_to_int32_in_both_orders() {
         // 0x12345678
-        assert_eq!(BigEndian::to_int32(0x1234_5678), [0x12, 0x34, 0x56, 0x78]);
-        assert_eq!(LittleEndian::to_int32(0x1234_5678), [0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(
+            ByteOrder::BigEndian.to_int32(0x1234_5678),
+            [0x12, 0x34, 0x56, 0x78]
+        );
+        assert_eq!(
+            ByteOrder::LittleEndian.to_int32(0x1234_5678),
+            [0x78, 0x56, 0x34, 0x12]
+        );
     }
 
     #[test]
     fn should_to_uint32_in_both_orders() {
         // 0x12345678
-        assert_eq!(BigEndian::to_uint32(0x1234_5678), [0x12, 0x34, 0x56, 0x78]);
-        assert_eq!(LittleEndian::to_uint32(0x1234_5678), [0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(
+            ByteOrder::BigEndian.to_uint32(0x1234_5678),
+            [0x12, 0x34, 0x56, 0x78]
+        );
+        assert_eq!(
+            ByteOrder::LittleEndian.to_uint32(0x1234_5678),
+            [0x78, 0x56, 0x34, 0x12]
+        );
     }
 
     #[test]
@@ -132,11 +194,11 @@ mod tests {
         // 0x0102030405060708
         let v = 0x0102_0304_0506_0708_i64;
         assert_eq!(
-            BigEndian::to_int64(v),
+            ByteOrder::BigEndian.to_int64(v),
             [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
         );
         assert_eq!(
-            LittleEndian::to_int64(v),
+            ByteOrder::LittleEndian.to_int64(v),
             [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]
         );
     }
@@ -146,11 +208,11 @@ mod tests {
         // 0x0102030405060708
         let v = 0x0102_0304_0506_0708_u64;
         assert_eq!(
-            BigEndian::to_uint64(v),
+            ByteOrder::BigEndian.to_uint64(v),
             [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
         );
         assert_eq!(
-            LittleEndian::to_uint64(v),
+            ByteOrder::LittleEndian.to_uint64(v),
             [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]
         );
     }
@@ -158,19 +220,19 @@ mod tests {
     #[test]
     fn should_to_float32_in_both_orders() {
         // 1.0f32 has the IEEE-754 bit pattern 0x3F800000
-        assert_eq!(BigEndian::to_float32(1.0), [0x3F, 0x80, 0x00, 0x00]);
-        assert_eq!(LittleEndian::to_float32(1.0), [0x00, 0x00, 0x80, 0x3F]);
+        assert_eq!(ByteOrder::BigEndian.to_float32(1.0), [0x3F, 0x80, 0x00, 0x00]);
+        assert_eq!(ByteOrder::LittleEndian.to_float32(1.0), [0x00, 0x00, 0x80, 0x3F]);
     }
 
     #[test]
     fn should_to_double_in_both_orders() {
         // 1.0f64 has the IEEE-754 bit pattern 0x3FF0000000000000
         assert_eq!(
-            BigEndian::to_double(1.0),
+            ByteOrder::BigEndian.to_double(1.0),
             [0x3F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
         );
         assert_eq!(
-            LittleEndian::to_double(1.0),
+            ByteOrder::LittleEndian.to_double(1.0),
             [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F]
         );
     }
@@ -180,31 +242,31 @@ mod tests {
     //  R O U N D - T R I P   ( from_* is the inverse of to_* )
     // ---------------------------------------------------------------------
 
-    fn assert_round_trip_i16<B: ByteOrderOps>() {
+    fn assert_round_trip_i16(order: ByteOrder) {
         for v in [0i16, 1, -1, 0x1234, -0x1234, i16::MIN, i16::MAX] {
-            assert_eq!(B::from_int16(B::to_int16(v)), v);
+            assert_eq!(order.from_int16(order.to_int16(v)), v);
         }
     }
 
-    fn assert_round_trip_u16<B: ByteOrderOps>() {
+    fn assert_round_trip_u16(order: ByteOrder) {
         for v in [0u16, 1, 0x1234, 0xABCD, u16::MAX] {
-            assert_eq!(B::from_uint16(B::to_uint16(v)), v);
+            assert_eq!(order.from_uint16(order.to_uint16(v)), v);
         }
     }
 
-    fn assert_round_trip_i32<B: ByteOrderOps>() {
+    fn assert_round_trip_i32(order: ByteOrder) {
         for v in [0i32, 1, -1, 0x1234_5678, -0x1234_5678, i32::MIN, i32::MAX] {
-            assert_eq!(B::from_int32(B::to_int32(v)), v);
+            assert_eq!(order.from_int32(order.to_int32(v)), v);
         }
     }
 
-    fn assert_round_trip_u32<B: ByteOrderOps>() {
+    fn assert_round_trip_u32(order: ByteOrder) {
         for v in [0u32, 1, 0x1234_5678, 0xDEAD_BEEF, u32::MAX] {
-            assert_eq!(B::from_uint32(B::to_uint32(v)), v);
+            assert_eq!(order.from_uint32(order.to_uint32(v)), v);
         }
     }
 
-    fn assert_round_trip_i64<B: ByteOrderOps>() {
+    fn assert_round_trip_i64(order: ByteOrder) {
         for v in [
             0i64,
             1,
@@ -214,19 +276,19 @@ mod tests {
             i64::MIN,
             i64::MAX,
         ] {
-            assert_eq!(B::from_int64(B::to_int64(v)), v);
+            assert_eq!(order.from_int64(order.to_int64(v)), v);
         }
     }
 
-    fn assert_round_trip_u64<B: ByteOrderOps>() {
+    fn assert_round_trip_u64(order: ByteOrder) {
         for v in [0u64, 1, 0x0102_0304_0506_0708, 0xDEAD_BEEF_DEAD_BEEF, u64::MAX] {
-            assert_eq!(B::from_uint64(B::to_uint64(v)), v);
+            assert_eq!(order.from_uint64(order.to_uint64(v)), v);
         }
     }
 
     // Compare bit patterns rather than float equality so that values such as
     // -0.0 and the infinities are checked exactly.
-    fn assert_round_trip_float32<B: ByteOrderOps>() {
+    fn assert_round_trip_float32(order: ByteOrder) {
         for v in [
             0.0f32,
             -0.0,
@@ -237,11 +299,11 @@ mod tests {
             f32::INFINITY,
             f32::NEG_INFINITY,
         ] {
-            assert_eq!(B::from_float32(B::to_float32(v)).to_bits(), v.to_bits());
+            assert_eq!(order.from_float32(order.to_float32(v)).to_bits(), v.to_bits());
         }
     }
 
-    fn assert_round_trip_f64<B: ByteOrderOps>() {
+    fn assert_round_trip_f64(order: ByteOrder) {
         for v in [
             0.0f64,
             -0.0,
@@ -252,56 +314,55 @@ mod tests {
             f64::INFINITY,
             f64::NEG_INFINITY,
         ] {
-            assert_eq!(B::from_float64(B::to_double(v)).to_bits(), v.to_bits());
+            assert_eq!(order.from_float64(order.to_double(v)).to_bits(), v.to_bits());
         }
     }
 
     #[test]
     fn should_round_trip_i16() {
-        assert_round_trip_i16::<BigEndian>();
-        assert_round_trip_i16::<LittleEndian>();
+        assert_round_trip_i16(ByteOrder::BigEndian);
+        assert_round_trip_i16(ByteOrder::LittleEndian);
     }
 
     #[test]
     fn should_round_trip_u16() {
-        assert_round_trip_u16::<BigEndian>();
-        assert_round_trip_u16::<LittleEndian>();
+        assert_round_trip_u16(ByteOrder::BigEndian);
+        assert_round_trip_u16(ByteOrder::LittleEndian);
     }
 
     #[test]
     fn should_round_trip_i32() {
-        assert_round_trip_i32::<BigEndian>();
-        assert_round_trip_i32::<LittleEndian>();
+        assert_round_trip_i32(ByteOrder::BigEndian);
+        assert_round_trip_i32(ByteOrder::LittleEndian);
     }
 
     #[test]
     fn should_round_trip_u32() {
-        assert_round_trip_u32::<BigEndian>();
-        assert_round_trip_u32::<LittleEndian>();
+        assert_round_trip_u32(ByteOrder::BigEndian);
+        assert_round_trip_u32(ByteOrder::LittleEndian);
     }
 
     #[test]
     fn should_round_trip_i64() {
-        assert_round_trip_i64::<BigEndian>();
-        assert_round_trip_i64::<LittleEndian>();
+        assert_round_trip_i64(ByteOrder::BigEndian);
+        assert_round_trip_i64(ByteOrder::LittleEndian);
     }
 
     #[test]
     fn should_round_trip_u64() {
-        assert_round_trip_u64::<BigEndian>();
-        assert_round_trip_u64::<LittleEndian>();
+        assert_round_trip_u64(ByteOrder::BigEndian);
+        assert_round_trip_u64(ByteOrder::LittleEndian);
     }
 
     #[test]
     fn should_round_trip_float32() {
-        assert_round_trip_float32::<BigEndian>();
-        assert_round_trip_float32::<LittleEndian>();
+        assert_round_trip_float32(ByteOrder::BigEndian);
+        assert_round_trip_float32(ByteOrder::LittleEndian);
     }
 
     #[test]
     fn should_round_trip_f64() {
-        assert_round_trip_f64::<BigEndian>();
-        assert_round_trip_f64::<LittleEndian>();
+        assert_round_trip_f64(ByteOrder::BigEndian);
+        assert_round_trip_f64(ByteOrder::LittleEndian);
     }
 }
-

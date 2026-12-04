@@ -1,54 +1,61 @@
 #![allow(dead_code)]
-// `SbeSerializer` is declared `pub` but lives inside the private `internal`
-// module; binding it on the crate-private `ByteOrderOps` trait is intentional,
-// so the "private type in public interface" warning does not apply here.
-#![allow(private_bounds)]
 // The serializer is being filled in one Serde model type at a time: most
 // `Serializer` methods are still `todo!()`. Silence `dead_code` until the
 // remaining Serde model types are implemented.
 
 use crate::internal::error::SbeError;
-use crate::internal::io::endianness::ByteOrderOps;
-use crate::internal::io::writer::SbeWriter;
+use crate::internal::io::encoder::SbeEncoder;
+use crate::sbe::MessageSchema;
 use embedded_io::Write as Sink;
 use serde::ser;
 
 
 /// The SBE serializer
-pub struct SbeSerializer<B, S> 
+///
+/// It borrows the [`MessageSchema`] it serializes with: an SBE message carries no
+/// structural information on the wire, so the schema the sender used is what gives
+/// meaning to the header and body octets. Keeping a reference to it lets the
+/// serializer resolve the header layout and the message templates while it
+/// serializes.
+///
+/// The byte order is not a type parameter: it is read at construction from
+/// [`MessageSchema::byte_order`] and handed to the [`SbeEncoder`], so a single
+/// `SbeSerializer` type can emit either convention.
+pub struct SbeSerializer<'a, S> 
 where 
-    B: ByteOrderOps,
     S: Sink   
 {
-    writer: SbeWriter<B, S>
+    // The schema driving the serialization, borrowed for the serializer's lifetime
+    schema: &'a MessageSchema<'a>,
+    encoder: SbeEncoder<S>
 }
 
 
 #[cfg(feature = "std")]
-impl<B, W> SbeSerializer<B, embedded_io_adapters::std::FromStd<W>> 
+impl<'a, W> SbeSerializer<'a, embedded_io_adapters::std::FromStd<W>> 
 where 
-    B: ByteOrderOps ,
     W: std::io::Write
 {
-    pub fn new(writer: W) -> Self 
+    pub fn new(schema: &'a MessageSchema<'a>, writer: W) -> Self 
     {
         Self {
-            writer: SbeWriter::new(writer)
+            schema,
+            encoder: SbeEncoder::new(writer, schema.byte_order)
         }
     }
 }
 
 
 #[cfg(not(feature = "std"))]
-impl<B, S> SbeSerializer<B, S> 
+impl<'a, S> SbeSerializer<'a, S> 
 where 
-    B: ByteOrderOps, 
     S: Sink
 {
-    pub fn new(sink: S) -> Self 
+    pub fn new(schema: &'a MessageSchema<'a>, sink: S) -> Self 
     {
         Self { 
-            writer: SbeWriter::new(sink) 
+            schema,
+            encoder: SbeEncoder::new(sink, schema.byte_order) 
         }
     }
 }
@@ -65,16 +72,18 @@ where
 //
 // The borrow lifetime is elided on purpose: a single anonymous lifetime fully
 // describes the self type, so no explicit `'a` parameter is needed.
-impl<B, S> ser::Serializer for &mut SbeSerializer<B, S> 
+impl<'a, S> ser::Serializer for &mut SbeSerializer<'a, S> 
 where 
     S: Sink,
-    B: ByteOrderOps 
- {
+{
     type Ok = ();
     type Error = SbeError;
 
 
-    // --- Serde Model primitive types ---
+    // ---------------------------------------------------------------------------------
+    //   S E R D E    M O D E L    S C A L A R    T Y P E S
+    // ---------------------------------------------------------------------------------
+
 
     fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
         // SBE carries no wire marker for a unit value: `()` is "nothing" and
@@ -101,49 +110,49 @@ where
     fn serialize_bool(self, value: bool) -> Result<Self::Ok, Self::Error> {
         // SBE has no boolean primitive: a bool is the predefined `booleanEnum`
         // over `uint8`, where false == 0x00 and true == 0x01. A single octet
-        // has no byte order, so `B` is never consulted.
-        self.writer.write_uint8(value as u8)
+        // has no byte order, so the byte order is never consulted.
+        self.encoder.encode_uint8(value as u8)
     }
 
     fn serialize_i8(self, value: i8) -> Result<Self::Ok, Self::Error> {
-        // A single octet has no byte order, so `B` is never consulted.
-        self.writer.write_int8(value)
+        // A single octet has no byte order, so the byte order is never consulted.
+        self.encoder.encode_int8(value)
     }
 
     fn serialize_i16(self, value: i16) -> Result<Self::Ok, Self::Error> {
-        self.writer.write_int16(value)
+        self.encoder.encode_int16(value)
     }
 
     fn serialize_i32(self, value: i32) -> Result<Self::Ok, Self::Error> {
-        self.writer.write_int32(value)
+        self.encoder.encode_int32(value)
     }
 
     fn serialize_i64(self, value: i64) -> Result<Self::Ok, Self::Error> {
-        self.writer.write_int64(value)
+        self.encoder.encode_int64(value)
     }
 
     // SBE 1.0 defines no 128-bit integer primitive (`int64` is the widest
     // signed type), so reject with the shared unsupported-type error. Nothing
-    // is written to the sink.
+    // is encoded to the sink.
     fn serialize_i128(self, _value: i128) -> Result<Self::Ok, Self::Error> {
         Err(SbeError::UnsupportedType("i128"))
     }
 
     fn serialize_u8(self, value: u8) -> Result<Self::Ok, Self::Error> {
-        // A single octet has no byte order, so `B` is never consulted.
-        self.writer.write_uint8(value)
+        // A single octet has no byte order, so the byte order is never consulted.
+        self.encoder.encode_uint8(value)
     }
 
     fn serialize_u16(self, value: u16) -> Result<Self::Ok, Self::Error> {
-        self.writer.write_uint16(value)
+        self.encoder.encode_uint16(value)
     }
 
     fn serialize_u32(self, value: u32) -> Result<Self::Ok, Self::Error> {
-        self.writer.write_uint32(value)
+        self.encoder.encode_uint32(value)
     }
 
     fn serialize_u64(self, value: u64) -> Result<Self::Ok, Self::Error> {
-        self.writer.write_uint64(value)
+        self.encoder.encode_uint64(value)
     }
 
     // SBE 1.0 defines no 128-bit integer primitive (`uint64` is the widest
@@ -154,25 +163,25 @@ where
 
     fn serialize_f32(self, value: f32) -> Result<Self::Ok, Self::Error> {
         // SBE `float` is IEEE-754 binary32, matching Rust's `f32` bit-for-bit.
-        self.writer.write_float(value)
+        self.encoder.encode_float(value)
     }
 
     fn serialize_f64(self, value: f64) -> Result<Self::Ok, Self::Error> {
         // SBE `double` is IEEE-754 binary64, matching Rust's `f64` bit-for-bit.
-        self.writer.write_double(value)
+        self.encoder.encode_double(value)
     }
 
     fn serialize_char(self, value: char) -> Result<Self::Ok, Self::Error> {
-        // SBE `char` is a single US-ASCII octet (NUL or 0x20..=0x7E); the writer
+        // SBE `char` is a single US-ASCII octet (NUL or 0x20..=0x7E); the encoder
         // rejects anything outside that domain. A single octet has no byte order.
-        self.writer.write_char(value)
+        self.encoder.encode_char(value)
     }
 
     fn serialize_str(self, value: &str) -> Result<Self::Ok, Self::Error> {
         // A schema-less `&str` maps to a `varString`: a `uint16` length prefix
-        // in `B`'s byte order followed by the UTF-8 octets. SBE recommends
+        // in the schema's byte order followed by the UTF-8 octets. SBE recommends
         // UTF-8 and a Rust `str` is always UTF-8, so the encoding is faithful.
-        self.writer.write_variable_string(value)
+        self.encoder.encode_variable_string(value)
     }
 
     // `serde` only gives `collect_str` a default body when `alloc`/`std` is on
@@ -191,7 +200,7 @@ where
     }
 
     // ---------------------------------------------------------------------------------
-    //  C O M P O U N D   values
+    //   S E R D E    M O D E L    C O M P O U N D    T Y P E S
     // ---------------------------------------------------------------------------------
 
     // Temporarily point all compound serializers to Self or a dummy type 
@@ -212,7 +221,6 @@ where
     fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
         todo!("Implement serialize_tuple")
     }
-
 
 
     fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
@@ -292,15 +300,13 @@ where
     fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
         todo!("Implement serialize_map")
     }
-
 }
 
 
 // Temporary dummy trait implementations for `Self` so compound stubs typecheck
-impl<B, S> ser::SerializeSeq for &mut SbeSerializer<B, S> 
+impl<'a, S> ser::SerializeSeq for &mut SbeSerializer<'a, S> 
 where 
     S: Sink,
-    B: ByteOrderOps 
 {
     type Ok = ();
     type Error = SbeError;
@@ -313,10 +319,9 @@ where
 }
 
 
-impl<B, S> ser::SerializeStruct for &mut SbeSerializer<B, S> 
+impl<'a, S> ser::SerializeStruct for &mut SbeSerializer<'a, S> 
 where 
     S: Sink,
-    B: ByteOrderOps 
 {
     type Ok = ();
     type Error = SbeError;
@@ -324,10 +329,9 @@ where
     fn end(self) -> Result<Self::Ok, Self::Error> { todo!() }
 }
 
-impl<B, S> ser::SerializeStructVariant for &mut SbeSerializer<B, S> 
+impl<'a, S> ser::SerializeStructVariant for &mut SbeSerializer<'a, S> 
 where 
     S: Sink,
-    B: ByteOrderOps 
 {
     type Ok = ();
     type Error = SbeError;
@@ -336,10 +340,9 @@ where
 }
 
 
-impl<B, S> ser::SerializeTuple for &mut SbeSerializer<B, S> 
+impl<'a, S> ser::SerializeTuple for &mut SbeSerializer<'a, S> 
 where 
     S: Sink,
-    B: ByteOrderOps 
 {
     type Ok = ();
     type Error = SbeError;
@@ -351,10 +354,9 @@ where
     }
 }
 
-impl<B, S> ser::SerializeTupleStruct for &mut SbeSerializer<B, S> 
+impl<'a, S> ser::SerializeTupleStruct for &mut SbeSerializer<'a, S> 
 where 
     S: Sink,
-    B: ByteOrderOps 
 {
     type Ok = ();
     type Error = SbeError;
@@ -362,10 +364,9 @@ where
     fn end(self) -> Result<Self::Ok, Self::Error> { todo!() }
 }
 
-impl<B, S> ser::SerializeTupleVariant for &mut SbeSerializer<B, S> 
+impl<'a, S> ser::SerializeTupleVariant for &mut SbeSerializer<'a, S> 
 where 
     S: Sink,
-    B: ByteOrderOps 
  {
     type Ok = ();
     type Error = SbeError;
@@ -374,10 +375,9 @@ where
 }
 
 
-impl<B, S> ser::SerializeMap for &mut SbeSerializer<B, S> 
+impl<'a, S> ser::SerializeMap for &mut SbeSerializer<'a, S> 
 where 
     S: Sink,
-    B: ByteOrderOps 
 {
     type Ok = ();
     type Error = SbeError;
@@ -408,21 +408,36 @@ where
 mod tests {
     use super::SbeSerializer;
     use crate::internal::error::SbeError;
-    use crate::api::{BigEndian, LittleEndian};
+    use crate::sbe::ByteOrder::{BigEndian, LittleEndian};
     use serde::ser::Serializer as _;
 
     // -----------------------------------------------------------------
     //  T E S T    H A R N E S S
     // ----------------------------------------------------------------- 
 
-    /// Serializes through `$method($($arg),*)` on a fresh `SbeSerializer`
-    /// backed by a 16-byte buffer, then asserts the produced byte prefix.
+    /// A minimal schema for the scalar tests below, carrying the byte order
+    /// each case exercises.
     ///
-    /// The `_` in `SbeSerializer::<$order, _>` is intentional: it lets inference
-    /// pick the sink type so this helper works under `std` (where `new` wraps the
-    /// `&mut [u8]` in `FromStd`) and under `no_std` (a plain `&mut [u8]`).
+    /// None of them consult any other schema field, but `SbeSerializer::new`
+    /// requires a schema and reads its [`ByteOrder`](crate::sbe::ByteOrder)
+    /// to configure the encoder, so each case builds one from the standard
+    /// defaults with the requested order.
+    fn dummy_schema(
+        byte_order: crate::sbe::ByteOrder,
+    ) -> crate::sbe::MessageSchema<'static> {
+        crate::sbe::MessageSchema::new(0, 0).with_byte_order(byte_order)
+    }
+
+    /// Serializes through `$method($($arg),*)` on a fresh `SbeSerializer`
+    /// configured with the given byte order, backed by a 16-byte buffer, then
+    /// asserts the produced byte prefix.
+    ///
+    /// `$order` is a `ByteOrder` value; the `_` in `SbeSerializer::<_>`
+    /// is intentional: it lets inference pick the sink type so this helper works
+    /// under `std` (where `new` wraps the `&mut [u8]` in `FromStd`) and under
+    /// `no_std` (a plain `&mut [u8]`).
     macro_rules! assert_serializes {
-        ($order:ty, $method:ident($($arg:expr),*), $expected:expr $(,)?) => {{
+        ($order:expr, $method:ident($($arg:expr),*), $expected:expr $(,)?) => {{
             let mut buf = [0u8; 16];
             assert!(
                 $expected.len() <= 16,
@@ -430,7 +445,8 @@ mod tests {
                 $expected.len()
             );
             {
-                let mut serializer = SbeSerializer::<$order, _>::new(&mut buf[..]);
+                let schema = dummy_schema($order);
+                let mut serializer = SbeSerializer::<_>::new(&schema, &mut buf[..]);
                 (&mut serializer)
                     .$method($($arg),*)
                     .expect(concat!(
@@ -449,13 +465,14 @@ mod tests {
     /// rejected value left the sink untouched.
     ///
     /// This captures the invariant shared by every validation-rejection path:
-    /// the serializer checks the value *before* writing, so a rejected value
+    /// the serializer checks the value *before* encoding, so a rejected value
     /// must not produce a partial encoding.
     macro_rules! assert_serialization_err {
-        ($order:ty, $method:ident($($arg:expr),*), $pattern:pat $(if $guard:expr)? $(,)?) => {{
+        ($order:expr, $method:ident($($arg:expr),*), $pattern:pat $(if $guard:expr)? $(,)?) => {{
             let mut buf = [0u8; 16];
             let err = {
-                let mut serializer = SbeSerializer::<$order, _>::new(&mut buf[..]);
+                let schema = dummy_schema($order);
+                let mut serializer = SbeSerializer::<_>::new(&schema, &mut buf[..]);
                 (&mut serializer)
                     .$method($($arg),*)
                     .expect_err(concat!(
@@ -474,7 +491,7 @@ mod tests {
                     ")"
                 )
             );
-            assert_eq!(buf, [0u8; 16], "a rejected value must write nothing");
+            assert_eq!(buf, [0u8; 16], "a rejected value must encode nothing");
         }};
     }
 
@@ -485,10 +502,11 @@ mod tests {
     #[test]
     fn should_serialize_unit_as_zero_octets() {
         // SBE has no unit marker: `()` must not produce any octets. Byte order
-        // is irrelevant because nothing is written.
+        // is irrelevant because nothing is encoded.
         let mut buf = [0u8; 4];
         {
-            let mut serializer = SbeSerializer::<LittleEndian, _>::new(&mut buf[..]);
+            let schema = dummy_schema(LittleEndian);
+            let mut serializer = SbeSerializer::<_>::new(&schema, &mut buf[..]);
             (&mut serializer)
                 .serialize_unit()
                 .expect("serialize_unit should succeed");
@@ -501,7 +519,8 @@ mod tests {
         // An absent optional value is represented by zero octets.
         let mut buf = [0u8; 4];
         {
-            let mut serializer = SbeSerializer::<LittleEndian, _>::new(&mut buf[..]);
+            let schema = dummy_schema(LittleEndian);
+            let mut serializer = SbeSerializer::<_>::new(&schema, &mut buf[..]);
             (&mut serializer)
                 .serialize_none()
                 .expect("serialize_none should succeed");
@@ -521,10 +540,11 @@ mod tests {
         // Options are transparent: nested `Some`s collapse to the inner value.
         assert_serializes!(LittleEndian, serialize_some(&Some(Some(42u8))), [0x2A]);
 
-        // `Some(())` re-enters to `serialize_unit`, so it writes nothing.
+        // `Some(())` re-enters to `serialize_unit`, so it encodes nothing.
         let mut buf = [0u8; 4];
         {
-            let mut serializer = SbeSerializer::<LittleEndian, _>::new(&mut buf[..]);
+            let schema = dummy_schema(LittleEndian);
+            let mut serializer = SbeSerializer::<_>::new(&schema, &mut buf[..]);
             (&mut serializer)
                 .serialize_some(&())
                 .expect("serialize_some(()) should succeed");
@@ -678,8 +698,8 @@ mod tests {
 
     #[test]
     fn should_reject_chars_outside_the_sbe_char_domain() {
-        // Like the writer, the serializer must reject anything outside NUL or
-        // printable US-ASCII before writing a single byte.
+        // Like the encoder, the serializer must reject anything outside NUL or
+        // printable US-ASCII before encoding a single byte.
         assert_serialization_err!(
             LittleEndian,
             serialize_char('\u{0001}'),
@@ -703,8 +723,8 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_serialize_i128_without_writing() {
-        // SBE has no 128-bit primitive, so i128 is rejected before any write.
+    fn should_reject_serialize_i128_without_encoding() {
+        // SBE has no 128-bit primitive, so i128 is rejected before any encoding.
         assert_serialization_err!(
             LittleEndian,
             serialize_i128(i128::MAX),
@@ -713,8 +733,8 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_serialize_u128_without_writing() {
-        // SBE has no 128-bit primitive, so u128 is rejected before any write.
+    fn should_reject_serialize_u128_without_encoding() {
+        // SBE has no 128-bit primitive, so u128 is rejected before any encoding.
         assert_serialization_err!(
             LittleEndian,
             serialize_u128(u128::MAX),
@@ -724,7 +744,8 @@ mod tests {
 
     #[test]
     fn should_serialize_str_as_a_variable_length_string() {
-        // "hi" -> uint16 length 2, then 'h' 'i'. The prefix follows `B`.
+        // "hi" -> uint16 length 2, then 'h' 'i'. The prefix follows the
+        // configured byte order.
         assert_serializes!(LittleEndian, serialize_str("hi"), [0x02, 0x00, b'h', b'i']);
         assert_serializes!(BigEndian, serialize_str("hi"), [0x00, 0x02, b'h', b'i']);
     }

@@ -1,41 +1,7 @@
-use crate::internal::io::endianness::ByteOrderOps;
 use crate::internal::result::SbeResult;
 use crate::internal::serde::ser::SbeSerializer;
+use crate::sbe;
 
-
-// ===============================================================================
-//  B Y T E   O R D E R
-// ===============================================================================
-
-/// A byte order, selected at compile time.
-///
-/// SBE carries no byte-order marker on the wire: the order is fixed by the
-/// schema before the program is compiled. It is therefore expressed as a
-/// **type** rather than as runtime state, which lets the compiler monomorphize
-/// every conversion down to a direct `to_le_bytes()` / `to_be_bytes()` call.
-///
-/// The trait is implemented by the marker types [`LittleEndian`] (SBE's default)
-/// and [`BigEndian`], and is **sealed**: it cannot be implemented by downstream
-/// crates.
-#[allow(private_bounds)] // sealed trait: `ByteOrderOps` is crate-private on purpose
-pub trait ByteOrder: ByteOrderOps {}
-
-/// Little-endian byte order — SBE's default.
-///
-/// An *uninhabited* enum: it has no variants and therefore can never be
-/// constructed. It is used purely as a type-level marker to select the
-/// little-endian conversions at compile time.
-pub enum LittleEndian {}
-
-/// Big-endian ("network") byte order.
-///
-/// An *uninhabited* enum: it has no variants and therefore can never be
-/// constructed. It is used purely as a type-level marker to select the
-/// big-endian conversions at compile time.
-pub enum BigEndian {}
-
-impl ByteOrder for LittleEndian {}
-impl ByteOrder for BigEndian {}
 
 
 // ===============================================================================
@@ -50,13 +16,12 @@ impl ByteOrder for BigEndian {}
 ///
 /// # Byte order
 ///
-/// SBE carries no byte-order marker on the wire: the order is fixed by the schema
-/// before the program is compiled. It is therefore selected here at compile time
-/// through the `B` type parameter — one of the marker types [`crate::LittleEndian`]
-/// (SBE's default) or [`crate::BigEndian`]. Because `B` is known to the compiler,
-/// every multi-byte primitive is converted with a direct `to_le_bytes()` /
-/// `to_be_bytes()` call, with no runtime branch. Single-octet types (`char`,
-/// `int8`, `uint8`) have no byte order and are unaffected.
+/// The order is read from the schema at runtime: [`sbe::MessageSchema::byte_order`]
+/// carries the `byteOrder` declared once at the schema root (little-endian by
+/// default). The same function therefore emits either convention depending on the
+/// schema passed in, with no type-level parameter and no change to the call. Every
+/// multibyte primitive is converted through that order; single-octet types
+/// (`char`, `int8`, `uint8`) have no byte order and are unaffected.
 ///
 /// This function is available only when the `std` feature is enabled.
 ///
@@ -76,6 +41,12 @@ impl ByteOrder for BigEndian {}
 /// it after this function returns. Note that a `BufWriter` does flush when
 /// dropped, but any error raised at that point is silently discarded.
 ///
+/// # Schema
+///
+/// The `schema` argument is the [`sbe::MessageSchema`] the value is encoded
+/// with: it supplies the message-header layout along with the schema id and
+/// version carried in that header, plus the body layout of each message.
+///
 /// # Errors
 ///
 /// This function returns a [`crate::Error`] if `value` cannot be represented as
@@ -85,6 +56,7 @@ impl ByteOrder for BigEndian {}
 ///
 /// # Examples
 /// ```rust
+/// use serde_sbe::sbe::MessageSchema;
 /// use std::io::{self, Write};
 ///
 /// fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -94,11 +66,14 @@ impl ByteOrder for BigEndian {}
 ///   // implementation for) the serde::Serialize trait.
 ///   let value = 65000_i32;
 ///
+///   // The schema the value is encoded with
+///   let schema = MessageSchema::new(1, 0);
+///
 ///   // Create a writer, wrapped into a buffering one
 ///   let mut writer = io::BufWriter::new(Vec::new());
 ///
 ///   // Serialize the value, then flush the buffer owned by the caller
-///   serde_sbe::to_writer::<serde_sbe::LittleEndian, _, _>(&mut writer, &value)?;
+///   serde_sbe::to_writer::<_, _>(&mut writer, &schema, &value)?;
 ///   writer.flush()?;
 ///
 ///   // Recover the serialized bytes from the underlying buffer
@@ -107,13 +82,12 @@ impl ByteOrder for BigEndian {}
 /// }
 /// ```
 #[cfg(feature = "std")]
-pub fn to_writer<B, W, T>(write: &mut W, value: &T) -> SbeResult<()>
+pub fn to_writer<W, T>(write: &mut W, schema: &sbe::MessageSchema<'_>, value: &T) -> SbeResult<()>
 where
-    B: ByteOrder,
     W: std::io::Write,
     T: serde::Serialize,
 {
-    let mut serializer = SbeSerializer::<B, _>::new(write);
+    let mut serializer = SbeSerializer::<_>::new(schema, write);
     value.serialize(&mut serializer)
 }
 
@@ -128,16 +102,21 @@ where
 ///
 /// # Byte order
 ///
-/// SBE carries no byte-order marker on the wire: the order is fixed by the schema
-/// before the program is compiled. It is therefore selected here at compile time
-/// through the `B` type parameter — one of the marker types [`crate::LittleEndian`]
-/// (SBE's default) or [`crate::BigEndian`]. Because `B` is known to the compiler,
-/// every multi-byte primitive is converted with a direct `to_le_bytes()` /
-/// `to_be_bytes()` call, with no runtime branch. Single-octet types (`char`,
-/// `int8`, `uint8`) have no byte order and are unaffected.
+/// The order is read from the schema at runtime: [`sbe::MessageSchema::byte_order`]
+/// carries the `byteOrder` declared once at the schema root (little-endian by
+/// default). The same function therefore emits either convention depending on the
+/// schema passed in, with no type-level parameter and no change to the call. Every
+/// multibyte primitive is converted through that order; single-octet types
+/// (`char`, `int8`, `uint8`) have no byte order and are unaffected.
 ///
 /// This function is available only when the `alloc` (or `std`) feature is
 /// enabled.
+///
+/// # Schema
+///
+/// The `schema` argument is the [`sbe::MessageSchema`] the value is encoded
+/// with: it supplies the message-header layout along with the schema id and
+/// version carried in that header, plus the body layout of each message.
 ///
 /// # Errors
 ///
@@ -147,27 +126,31 @@ where
 ///
 /// # Examples
 /// ```rust
+/// use serde_sbe::sbe::MessageSchema;
+///
 /// fn main() -> Result<(), serde_sbe::Error> {
 ///   // Create a serializable value, such as a simple number, or a
 ///   // complex value for which you have implemented (or derived an
 ///   // implementation for) the serde::Serialize trait.
 ///   let value = 123_i8;
 ///
+///   // The schema the value is encoded with
+///   let schema = MessageSchema::new(1, 0);
+///
 ///   // Serialize the value to a heap-allocated, growable vector of bytes
-///   let sbe_bytes: Vec<u8> = serde_sbe::to_vec::<serde_sbe::LittleEndian, _>(&value)?;
+///   let sbe_bytes: Vec<u8> = serde_sbe::to_vec::<_>(&value, &schema)?;
 ///
 ///   // Do something with the bytes …
 ///   Ok(())
 /// }
 /// ```
 #[cfg(feature = "alloc")]
-pub fn to_vec<B, T>(value: &T) -> SbeResult<alloc::vec::Vec<u8>>
+pub fn to_vec<T>(value: &T, schema: &sbe::MessageSchema<'_>) -> SbeResult<alloc::vec::Vec<u8>>
 where 
-    B: ByteOrder,
     T: serde::Serialize,
 {
     let mut vec = alloc::vec::Vec::new();
-    let mut serializer = SbeSerializer::<B, _>::new(&mut vec);
+    let mut serializer = SbeSerializer::<_>::new(schema, &mut vec);
     value.serialize(&mut serializer)?;
     Ok(vec)
 }
@@ -184,13 +167,18 @@ where
 ///
 /// # Byte order
 ///
-/// SBE carries no byte-order marker on the wire: the order is fixed by the schema
-/// before the program is compiled. It is therefore selected here at compile time
-/// through the `B` type parameter — one of the marker types [`crate::LittleEndian`]
-/// (SBE's default) or [`crate::BigEndian`]. Because `B` is known to the compiler,
-/// every multi-byte primitive is converted with a direct `to_le_bytes()` /
-/// `to_be_bytes()` call, with no runtime branch. Single-octet types (`char`,
-/// `int8`, `uint8`) have no byte order and are unaffected.
+/// The order is read from the schema at runtime: [`sbe::MessageSchema::byte_order`]
+/// carries the `byteOrder` declared once at the schema root (little-endian by
+/// default). The same function therefore emits either convention depending on the
+/// schema passed in, with no type-level parameter and no change to the call. Every
+/// multibyte primitive is converted through that order; single-octet types
+/// (`char`, `int8`, `uint8`) have no byte order and are unaffected.
+///
+/// # Schema
+///
+/// The `schema` argument is the [`sbe::MessageSchema`] the value is encoded
+/// with: it supplies the message-header layout along with the schema id and
+/// version carried in that header, plus the body layout of each message.
 ///
 /// # Errors
 ///
@@ -204,26 +192,30 @@ where
 ///
 /// # Examples
 /// ```rust
+/// use serde_sbe::sbe::MessageSchema;
+///
 /// fn main() -> Result<(), serde_sbe::Error> {
 ///   // Create a serializable value, such as a simple number, or a
 ///   // complex value for which you have implemented (or derived an
 ///   // implementation for) the serde::Serialize trait.
 ///   let value = 123_i8;
 ///
+///   // The schema the value is encoded with
+///   let schema = MessageSchema::new(1, 0);
+///
 ///   // Create a fixed-size stack-allocated buffer
 ///   let mut buf = [0u8; 16];
 ///
 ///   // Serialize the value to the buffer
-///   let written = serde_sbe::to_slice::<serde_sbe::LittleEndian, _>(&value, &mut buf)?;
+///   let written = serde_sbe::to_slice::<_>(&value, &schema, &mut buf)?;
 ///   let sbe_bytes = &buf[..written];
 ///
 ///   // Do something with the bytes …
 ///   Ok(())
 /// }
 /// ```
-pub fn to_slice<B, T>(value: &T, buf: &mut [u8]) -> SbeResult<usize>
+pub fn to_slice<T>(value: &T, schema: &sbe::MessageSchema<'_>, buf: &mut [u8]) -> SbeResult<usize>
 where
-    B: ByteOrder,
     T: serde::Serialize,
 {
     let original_len = buf.len();
@@ -233,7 +225,8 @@ where
     // bytes were consumed.
     let mut remaining: &mut [u8] = buf;
     {
-        let mut serializer = SbeSerializer::<B, _>::new(&mut remaining);
+        let mut serializer =
+            SbeSerializer::<_>::new(schema, &mut remaining);
         value.serialize(&mut serializer)?;
     }
 
