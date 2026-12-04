@@ -1,6 +1,7 @@
 
 use core::fmt;
 use thiserror::Error;
+use crate::sbe;
 
 
 /// An error that can occur during serializing to 
@@ -22,9 +23,9 @@ pub enum SbeError {
     ///
     /// For example `i128`/`u128`, for which SBE 1.0 defines no 128-bit
     /// primitive. The payload is a human-readable description of the
-    /// unsupported type.
-    #[error("SBE has no primitive encoding for {0}")]
-    UnsupportedType(&'static str),
+    /// invalid type.
+    #[error("Invalid type: {0}")]
+    InvalidType(&'static str),
 
 
     /// A variable-length payload (`varString`/`varData`) whose length does not
@@ -51,6 +52,69 @@ pub enum SbeError {
     },
 
 
+    /// A message name that could not be resolved against the schema.
+    ///
+    /// Every top-level SBE value must be a message declared in the schema, so a
+    /// name with no matching `<sbe:message>` template cannot be encoded. The
+    /// payload is the unresolved message name.
+    #[error("no message template named {0:?} is defined in the schema")]
+    UndefinedMessage(&'static str),
+
+
+    /// A bare primitive value was offered as the top-level serializable type.
+    ///
+    /// SBE 1.0 has no "primitive message": every top-level transmission is a
+    /// `<message>` preceded by the standard message header. A bare scalar (such
+    /// as `i32` or `bool`) is therefore rejected before any octet is written.
+    /// The payload names the Rust type that was offered.
+    #[error("invalid message type: {0}")]
+    InvalidMessageType(&'static str),
+
+
+    /// The schema defines no encoding that can serve as the message header.
+    ///
+    /// `MessageSchema::header_type` names the composite that defines the
+    /// message header layout (conventionally named `messageHeader`), and an
+    /// encoding of that name must be declared under `MessageSchema::types`.
+    #[error("the schema does not define the message header")]
+    UndefinedHeader,
+
+
+    /// A member of a composite type is not supported for the intended use.
+    ///
+    /// For example, a member intended to be used as a message-header field
+    /// that is not named after the six standard ones, or that is not a single
+    /// inline unsigned integer. The payload names the offending member.
+    #[cfg(feature = "alloc")]
+    #[error("composite member {0:?} is not supported for the intended use")]
+    UnsupportedMember(alloc::string::String),
+
+    /// A member of a composite type is not supported for the intended use.
+    ///
+    /// In `no_std` builds without `alloc`, the member name cannot be retained,
+    /// so only the fact that a member is unsupported is kept.
+    #[cfg(not(feature = "alloc"))]
+    #[error("composite member is not supported for the intended use")]
+    UnsupportedMember,
+
+
+    /// A value does not fit the width the schema defined for it.
+    ///
+    /// For example, the SBE 1.0 standard requires every message-header field
+    /// (such as `blockLength`, `templateId`, `schemaId`, etc.) to be defined
+    /// as an unsigned integers; if a `blockLength` value is 300, it would
+    /// exceed the maximum of `uint8`, and it couldn't be encoded without
+    /// silent truncation, so it is rejected before any octet is written.
+    #[error("value {value} does not fit the declared {primitive:?} member")]
+    ValueOutOfRange {
+        /// The value the field must carry.
+        value: u64,
+        /// The declared primitive width the value must fit.
+        primitive: sbe::PrimitiveType,
+    },
+
+    
+
     /// An I/O error reported by the underlying `embedded-io` sink.
     #[error("IO error: {0}")]
     IO(#[from] embedded_io::ErrorKind),
@@ -74,6 +138,23 @@ pub enum SbeError {
 }
 
 
+
+impl SbeError {
+    /// Builds an [`SbeError::UnsupportedMember`] for the named composite member.
+    ///
+    /// The member name is retained only when `alloc` is available; in strict
+    /// `no_std` builds the name cannot be stored, so it is dropped and only the
+    /// fact that a member is unsupported is kept.
+    pub(crate) fn unsupported_member(name: &str) -> Self {
+        #[cfg(feature = "alloc")] {
+            SbeError::UnsupportedMember(alloc::string::String::from(name))
+        }
+        #[cfg(not(feature = "alloc"))] {
+            let _ = name;
+            SbeError::UnsupportedMember
+        }
+    }
+}
 
 impl serde::ser::Error for SbeError {
     #[cfg(feature = "alloc")]
@@ -105,8 +186,9 @@ impl serde::de::Error for SbeError {
 
 #[cfg(test)]
 mod test {
+    // Every test below renders the error, which needs `alloc`.
+    #[cfg(feature = "alloc")]
     use super::SbeError;
-    
 
     #[cfg(feature = "alloc")]
     #[test]
@@ -130,13 +212,13 @@ mod test {
 
     #[cfg(feature = "alloc")]
     #[test]
-    fn should_display_sbe_error_unsupported_type() {
+    fn should_display_sbe_error_invalid_type() {
         use crate::alloc::string::ToString;
         // The same variant reports any Rust type SBE cannot encode.
-        let e = SbeError::UnsupportedType("i128");
+        let e = SbeError::InvalidType("i128");
         assert_eq!(
             e.to_string(),
-            "SBE has no primitive encoding for i128"
+            "Invalid type: i128"
         );
     }
 
@@ -161,6 +243,70 @@ mod test {
         assert_eq!(
             e.to_string(),
             "value of 3 octets exceeds the fixed field length of 2 octets"
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn should_display_sbe_error_undefined_message() {
+        use crate::alloc::string::ToString;
+        // The name is rendered with quotes so it stands out in the message.
+        let e = SbeError::UndefinedMessage("Ping");
+        assert_eq!(
+            e.to_string(),
+            "no message template named \"Ping\" is defined in the schema"
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn should_display_sbe_error_invalid_message_type() {
+        use crate::alloc::string::ToString;
+        // A bare scalar offered as the top-level value names the Rust type.
+        let e = SbeError::InvalidMessageType("i32");
+        assert_eq!(
+            e.to_string(),
+            "invalid message type: i32"
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn should_display_sbe_error_undefined_header_type() {
+        use crate::alloc::string::ToString;
+        // The schema names no composite that can act as the message header.
+        let e = SbeError::UndefinedHeader;
+        assert_eq!(
+            e.to_string(),
+            "the schema does not define the message header"
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn should_display_sbe_error_unsupported_member() {
+        use crate::alloc::string::ToString;
+        // A composite member that cannot be used as intended; the name is kept.
+        let e = SbeError::unsupported_member("version");
+        assert_eq!(
+            e.to_string(),
+            "composite member \"version\" is not supported for the intended use"
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn should_display_sbe_error_header_value_out_of_range() {
+        use crate::alloc::string::ToString;
+        use crate::sbe;
+        // A 300-octet block length declared as uint8.
+        let e = SbeError::ValueOutOfRange {
+            value: 300,
+            primitive: sbe::PrimitiveType::UInt8,
+        };
+        assert_eq!(
+            e.to_string(),
+            "value 300 does not fit the declared UInt8 member"
         );
     }
 }

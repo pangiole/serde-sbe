@@ -1,41 +1,7 @@
-use crate::internal::io::endianness::ByteOrderOps;
 use crate::internal::result::SbeResult;
 use crate::internal::serde::ser::SbeSerializer;
+use crate::sbe;
 
-
-// ===============================================================================
-//  B Y T E   O R D E R
-// ===============================================================================
-
-/// A byte order, selected at compile time.
-///
-/// SBE carries no byte-order marker on the wire: the order is fixed by the
-/// schema before the program is compiled. It is therefore expressed as a
-/// **type** rather than as runtime state, which lets the compiler monomorphize
-/// every conversion down to a direct `to_le_bytes()` / `to_be_bytes()` call.
-///
-/// The trait is implemented by the marker types [`LittleEndian`] (SBE's default)
-/// and [`BigEndian`], and is **sealed**: it cannot be implemented by downstream
-/// crates.
-#[allow(private_bounds)] // sealed trait: `ByteOrderOps` is crate-private on purpose
-pub trait ByteOrder: ByteOrderOps {}
-
-/// Little-endian byte order — SBE's default.
-///
-/// An *uninhabited* enum: it has no variants and therefore can never be
-/// constructed. It is used purely as a type-level marker to select the
-/// little-endian conversions at compile time.
-pub enum LittleEndian {}
-
-/// Big-endian ("network") byte order.
-///
-/// An *uninhabited* enum: it has no variants and therefore can never be
-/// constructed. It is used purely as a type-level marker to select the
-/// big-endian conversions at compile time.
-pub enum BigEndian {}
-
-impl ByteOrder for LittleEndian {}
-impl ByteOrder for BigEndian {}
 
 
 // ===============================================================================
@@ -50,13 +16,12 @@ impl ByteOrder for BigEndian {}
 ///
 /// # Byte order
 ///
-/// SBE carries no byte-order marker on the wire: the order is fixed by the schema
-/// before the program is compiled. It is therefore selected here at compile time
-/// through the `B` type parameter — one of the marker types [`crate::LittleEndian`]
-/// (SBE's default) or [`crate::BigEndian`]. Because `B` is known to the compiler,
-/// every multi-byte primitive is converted with a direct `to_le_bytes()` /
-/// `to_be_bytes()` call, with no runtime branch. Single-octet types (`char`,
-/// `int8`, `uint8`) have no byte order and are unaffected.
+/// The order is read from the schema at runtime: [`sbe::MessageSchema::byte_order`]
+/// carries the `byteOrder` declared once at the schema root (little-endian by
+/// default). The same function therefore emits either convention depending on the
+/// schema passed in, with no type-level parameter and no change to the call. Every
+/// multibyte primitive is converted through that order; single-octet types
+/// (`char`, `int8`, `uint8`) have no byte order and are unaffected.
 ///
 /// This function is available only when the `std` feature is enabled.
 ///
@@ -76,44 +41,84 @@ impl ByteOrder for BigEndian {}
 /// it after this function returns. Note that a `BufWriter` does flush when
 /// dropped, but any error raised at that point is silently discarded.
 ///
+/// # Schema
+///
+/// The `schema` argument is the [`sbe::MessageSchema`] the value is encoded
+/// with. Its `header_type` composite (by default the conventional eight-octet
+/// `messageHeader`) defines the header layout, and it supplies the schema id and
+/// version written into that header. It also resolves each top-level message by
+/// name to its `blockLength` and `templateId`.
+///
+/// # Messages only
+///
+/// SBE has no primitive messages. A schema describes the *body* of each
+/// message, while every transmission begins with the standard `messageHeader`;
+/// consequently the top-level `value` must be a message declared in the schema
+/// (a struct or unit struct whose name matches an `<sbe:message>`). A bare
+/// scalar such as `i32` or `bool` is rejected with
+/// [`Error::InvalidMessageType`](crate::Error::InvalidMessageType) before any octet
+/// is written.
+///
 /// # Errors
 ///
 /// This function returns a [`crate::Error`] if `value` cannot be represented as
-/// SBE (for example an `i128`/`u128`, a `char` outside the SBE `char` domain, or
-/// variable-length data whose `uint16` length prefix would overflow), or if the
+/// SBE (for example an `i128`/`u128`, a `char` outside the SBE `char` domain,
+/// variable-length data whose `uint16` length prefix would overflow, or a
+/// top-level value that is not a message declared in the schema), or if the
 /// underlying writer reports an I/O error.
 ///
 /// # Examples
 /// ```rust
+/// use serde_sbe::sbe;
 /// use std::io::{self, Write};
+///
+/// // SBE has no primitive messages: the top-level value must be a message
+/// // declared in the schema. A message with an empty body is a unit struct.
+/// #[derive(serde::Serialize)]
+/// struct Ping;
 ///
 /// fn main() -> Result<(), Box<dyn std::error::Error>> {
 ///
-///   // Create a serializable value, such as a simple number, or a
-///   // complex value for which you have implemented (or derived an
-///   // implementation for) the serde::Serialize trait.
-///   let value = 65000_i32;
+///   // The standard message header, declared once as an SBE composite
+///   let members = [
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("blockLength", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("templateId", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("schemaId", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("version", sbe::PrimitiveType::UInt16)),
+///   ];
+///   let types = [
+///       sbe::Encoding::Composite(sbe::CompositeType::new("messageHeader").with_members(&members)),
+///   ];
+///   let messages = [sbe::Message::new("Ping", 1)];
+///
+///   // The schema the value is encoded with (schemaId 91, version 2)
+///   let schema = sbe::MessageSchema::new(91, 2)
+///       .with_types(&types)
+///       .with_messages(&messages);
 ///
 ///   // Create a writer, wrapped into a buffering one
 ///   let mut writer = io::BufWriter::new(Vec::new());
 ///
-///   // Serialize the value, then flush the buffer owned by the caller
-///   serde_sbe::to_writer::<serde_sbe::LittleEndian, _, _>(&mut writer, &value)?;
+///   // Serialize the message, then flush the buffer owned by the caller
+///   serde_sbe::to_writer(&mut writer, &schema, &Ping)?;
 ///   writer.flush()?;
 ///
-///   // Recover the serialized bytes from the underlying buffer
+///   // Recover the serialized bytes: the eight-octet message header
 ///   let sbe_bytes = writer.into_inner()?;
+///   assert_eq!(
+///       &sbe_bytes[..],
+///       &[0x00, 0x00, 0x01, 0x00, 0x5B, 0x00, 0x02, 0x00][..]
+///   );
 ///   Ok(())
 /// }
 /// ```
 #[cfg(feature = "std")]
-pub fn to_writer<B, W, T>(write: &mut W, value: &T) -> SbeResult<()>
+pub fn to_writer<W, T>(write: &mut W, schema: &sbe::MessageSchema<'_>, value: &T) -> SbeResult<()>
 where
-    B: ByteOrder,
     W: std::io::Write,
     T: serde::Serialize,
 {
-    let mut serializer = SbeSerializer::<B, _>::new(write);
+    let mut serializer = SbeSerializer::new(schema, write);
     value.serialize(&mut serializer)
 }
 
@@ -122,52 +127,92 @@ where
 ///
 /// The returned [`Vec<u8>`](alloc::vec::Vec) holds the complete SBE-encoded
 /// representation of `value`. It is the `no_std`-with-`alloc` counterpart of
-/// [`to_writer`]: instead of streaming into a caller-provided sink, it grows an
+/// `to_writer`: instead of streaming into a caller-provided sink, it grows an
 /// in-memory buffer for you. For a strictly `no_std` alternative that requires
 /// no heap allocator, see [`to_slice`].
 ///
 /// # Byte order
 ///
-/// SBE carries no byte-order marker on the wire: the order is fixed by the schema
-/// before the program is compiled. It is therefore selected here at compile time
-/// through the `B` type parameter — one of the marker types [`crate::LittleEndian`]
-/// (SBE's default) or [`crate::BigEndian`]. Because `B` is known to the compiler,
-/// every multi-byte primitive is converted with a direct `to_le_bytes()` /
-/// `to_be_bytes()` call, with no runtime branch. Single-octet types (`char`,
-/// `int8`, `uint8`) have no byte order and are unaffected.
+/// The order is read from the schema at runtime: [`sbe::MessageSchema::byte_order`]
+/// carries the `byteOrder` declared once at the schema root (little-endian by
+/// default). The same function therefore emits either convention depending on the
+/// schema passed in, with no type-level parameter and no change to the call. Every
+/// multibyte primitive is converted through that order; single-octet types
+/// (`char`, `int8`, `uint8`) have no byte order and are unaffected.
 ///
 /// This function is available only when the `alloc` (or `std`) feature is
 /// enabled.
 ///
+/// # Schema
+///
+/// The `schema` argument is the [`sbe::MessageSchema`] the value is encoded
+/// with. Its `header_type` composite (by default the conventional eight-octet
+/// `messageHeader`) defines the header layout, and it supplies the schema id and
+/// version written into that header. It also resolves each top-level message by
+/// name to its `blockLength` and `templateId`.
+///
+/// # Messages only
+///
+/// SBE has no primitive messages. A schema describes the *body* of each
+/// message, while every transmission begins with the standard `messageHeader`;
+/// consequently the top-level `value` must be a message declared in the schema
+/// (a struct or unit struct whose name matches an `<sbe:message>`). A bare
+/// scalar such as `i32` or `bool` is rejected with
+/// [`Error::InvalidMessageType`](crate::Error::InvalidMessageType) before any octet
+/// is written.
+///
 /// # Errors
 ///
 /// This function returns a [`crate::Error`] if `value` cannot be represented as
-/// SBE (for example an `i128`/`u128`, a `char` outside the SBE `char` domain, or
-/// variable-length data whose `uint16` length prefix would overflow).
+/// SBE (for example an `i128`/`u128`, a `char` outside the SBE `char` domain,
+/// variable-length data whose `uint16` length prefix would overflow, or a
+/// top-level value that is not a message declared in the schema).
 ///
 /// # Examples
 /// ```rust
+/// use serde_sbe::sbe;
+///
+/// // SBE has no primitive messages: the top-level value must be a message
+/// // declared in the schema. A message with an empty body is a unit struct.
+/// #[derive(serde::Serialize)]
+/// struct Ping;
+///
 /// fn main() -> Result<(), serde_sbe::Error> {
-///   // Create a serializable value, such as a simple number, or a
-///   // complex value for which you have implemented (or derived an
-///   // implementation for) the serde::Serialize trait.
-///   let value = 123_i8;
+///   // The standard message header, declared once as an SBE composite
+///   let members = [
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("blockLength", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("templateId", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("schemaId", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("version", sbe::PrimitiveType::UInt16)),
+///   ];
+///   let types = [
+///       sbe::Encoding::Composite(sbe::CompositeType::new("messageHeader").with_members(&members)),
+///   ];
+///   let messages = [sbe::Message::new("Ping", 1)];
 ///
-///   // Serialize the value to a heap-allocated, growable vector of bytes
-///   let sbe_bytes: Vec<u8> = serde_sbe::to_vec::<serde_sbe::LittleEndian, _>(&value)?;
+///   // The schema the value is encoded with (schemaId 91, version 2)
+///   let schema = sbe::MessageSchema::new(91, 2)
+///       .with_types(&types)
+///       .with_messages(&messages);
 ///
-///   // Do something with the bytes …
+///   // Serialize the message to a heap-allocated, growable vector of bytes
+///   let sbe_bytes: Vec<u8> = serde_sbe::to_vec(&Ping, &schema)?;
+///
+///   // The eight-octet header: blockLength, templateId, schemaId, version
+///   assert_eq!(
+///       &sbe_bytes[..],
+///       &[0x00, 0x00, 0x01, 0x00, 0x5B, 0x00, 0x02, 0x00][..]
+///   );
 ///   Ok(())
 /// }
 /// ```
 #[cfg(feature = "alloc")]
-pub fn to_vec<B, T>(value: &T) -> SbeResult<alloc::vec::Vec<u8>>
+pub fn to_vec<T>(value: &T, schema: &sbe::MessageSchema<'_>) -> SbeResult<alloc::vec::Vec<u8>>
 where 
-    B: ByteOrder,
     T: serde::Serialize,
 {
     let mut vec = alloc::vec::Vec::new();
-    let mut serializer = SbeSerializer::<B, _>::new(&mut vec);
+    let mut serializer = SbeSerializer::new(schema, &mut vec);
     value.serialize(&mut serializer)?;
     Ok(vec)
 }
@@ -184,13 +229,30 @@ where
 ///
 /// # Byte order
 ///
-/// SBE carries no byte-order marker on the wire: the order is fixed by the schema
-/// before the program is compiled. It is therefore selected here at compile time
-/// through the `B` type parameter — one of the marker types [`crate::LittleEndian`]
-/// (SBE's default) or [`crate::BigEndian`]. Because `B` is known to the compiler,
-/// every multi-byte primitive is converted with a direct `to_le_bytes()` /
-/// `to_be_bytes()` call, with no runtime branch. Single-octet types (`char`,
-/// `int8`, `uint8`) have no byte order and are unaffected.
+/// The order is read from the schema at runtime: [`sbe::MessageSchema::byte_order`]
+/// carries the `byteOrder` declared once at the schema root (little-endian by
+/// default). The same function therefore emits either convention depending on the
+/// schema passed in, with no type-level parameter and no change to the call. Every
+/// multibyte primitive is converted through that order; single-octet types
+/// (`char`, `int8`, `uint8`) have no byte order and are unaffected.
+///
+/// # Schema
+///
+/// The `schema` argument is the [`sbe::MessageSchema`] the value is encoded
+/// with. Its `header_type` composite (by default the conventional eight-octet
+/// `messageHeader`) defines the header layout, and it supplies the schema id and
+/// version written into that header. It also resolves each top-level message by
+/// name to its `blockLength` and `templateId`.
+///
+/// # Messages only
+///
+/// SBE has no primitive messages. A schema describes the *body* of each
+/// message, while every transmission begins with the standard `messageHeader`;
+/// consequently the top-level `value` must be a message declared in the schema
+/// (a struct or unit struct whose name matches an `<sbe:message>`). A bare
+/// scalar such as `i32` or `bool` is rejected with
+/// [`Error::InvalidMessageType`](crate::Error::InvalidMessageType) before any octet
+/// is written.
 ///
 /// # Errors
 ///
@@ -199,31 +261,49 @@ where
 /// write any data), which surfaces as [`Error::IO`](crate::Error::IO); the bytes
 /// already written up to that point remain at the start of `buf`. This function
 /// also returns a [`crate::Error`] if `value` cannot be represented as SBE (for
-/// example an `i128`/`u128`, a `char` outside the SBE `char` domain, or
-/// variable-length data whose `uint16` length prefix would overflow).
+/// example an `i128`/`u128`, a `char` outside the SBE `char` domain,
+/// variable-length data whose `uint16` length prefix would overflow, or a
+/// top-level value that is not a message declared in the schema).
 ///
 /// # Examples
 /// ```rust
+/// use serde_sbe::sbe;
+///
+/// // SBE has no primitive messages: the top-level value must be a message
+/// // declared in the schema. A message with an empty body is a unit struct.
+/// #[derive(serde::Serialize)]
+/// struct Ping;
+///
 /// fn main() -> Result<(), serde_sbe::Error> {
-///   // Create a serializable value, such as a simple number, or a
-///   // complex value for which you have implemented (or derived an
-///   // implementation for) the serde::Serialize trait.
-///   let value = 123_i8;
+///   // The standard message header, declared once as an SBE composite
+///   let members = [
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("blockLength", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("templateId", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("schemaId", sbe::PrimitiveType::UInt16)),
+///       sbe::CompositeMember::Type(sbe::EncodedDataType::new("version", sbe::PrimitiveType::UInt16)),
+///   ];
+///   let types = [
+///       sbe::Encoding::Composite(sbe::CompositeType::new("messageHeader").with_members(&members)),
+///   ];
+///   let messages = [sbe::Message::new("Ping", 1)];
+///
+///   // The schema the value is encoded with (schemaId 91, version 2)
+///   let schema = sbe::MessageSchema::new(91, 2)
+///       .with_types(&types)
+///       .with_messages(&messages);
 ///
 ///   // Create a fixed-size stack-allocated buffer
-///   let mut buf = [0u8; 16];
+///   let mut buf = [0u8; 8];
 ///
-///   // Serialize the value to the buffer
-///   let written = serde_sbe::to_slice::<serde_sbe::LittleEndian, _>(&value, &mut buf)?;
-///   let sbe_bytes = &buf[..written];
-///
-///   // Do something with the bytes …
+///   // Serialize the message (the header is written for us)
+///   let written = serde_sbe::to_slice(&Ping, &schema, &mut buf)?;
+///   assert_eq!(written, 8);
+///   assert_eq!(buf, [0x00, 0x00, 0x01, 0x00, 0x5B, 0x00, 0x02, 0x00]);
 ///   Ok(())
 /// }
 /// ```
-pub fn to_slice<B, T>(value: &T, buf: &mut [u8]) -> SbeResult<usize>
+pub fn to_slice<T>(value: &T, schema: &sbe::MessageSchema<'_>, buf: &mut [u8]) -> SbeResult<usize>
 where
-    B: ByteOrder,
     T: serde::Serialize,
 {
     let original_len = buf.len();
@@ -233,7 +313,7 @@ where
     // bytes were consumed.
     let mut remaining: &mut [u8] = buf;
     {
-        let mut serializer = SbeSerializer::<B, _>::new(&mut remaining);
+        let mut serializer = SbeSerializer::new(schema, &mut remaining);
         value.serialize(&mut serializer)?;
     }
 

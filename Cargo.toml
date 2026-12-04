@@ -64,6 +64,14 @@
     ]
 
 
+
+[dev-dependencies]
+    serde = {
+        version = "1.0.229",
+        default-features = false,
+        features = ["derive"]
+    }
+
 # TODO Should we (or should we not) provide a list of integration tests here?
 [[test]]
     name = "to_slice"
